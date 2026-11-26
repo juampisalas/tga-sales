@@ -1,13 +1,11 @@
-from steps.prospecting.step import prospecting
+import sys
+
+from steps.prospecting.step import TASK, prospecting
 
 
 def main() -> None:
-    print(prospecting.run(
-        "Arrancá ahora, por tu cuenta. "
-        "Buscá señales de empresas que necesitan capacitarse y perfiles muy senior para TGA. "
-        "Solo podés nombrar una empresa o una persona si está en la evidencia que te pasaron. "
-        "Esta vez no hay evidencia. Decilo y no inventes nombres."
-    ))
+    extra = " ".join(sys.argv[1:]).strip()
+    print(prospecting.run(f"{TASK} {extra}".strip()))
 
 
 if __name__ == "__main__":

@@ -1,5 +1,6 @@
 from config import MODELS
 from shared.openai_client import client as shared_client
+from shared.spend import record_response
 
 
 class Step:
@@ -19,4 +20,5 @@ class Step:
             instructions=self.instructions,
             input=task,
         )
+        record_response(response)
         return response.output_text

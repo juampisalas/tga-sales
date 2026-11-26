@@ -82,6 +82,7 @@
     }
     .brand { margin: 0; font-weight: 600; letter-spacing: -0.02em; white-space: nowrap; }
     .brand span { font-weight: 400; color: var(--quiet); }
+    .spend { margin: 0; color: var(--quiet); font-size: 0.86rem; }
     .theme { display: flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
     .theme button {
       background: transparent;
@@ -151,7 +152,8 @@
       gap: 0.8rem;
       align-items: start;
     }
-    #prospecting-report { margin: 0 0 0.7rem; white-space: pre-wrap; }
+    #prospecting-report { margin: 0 0 0.7rem; }
+    #prospecting-choice[hidden] { display: none; }
     .step strong { display: block; font-size: 0.95rem; }
     .step .state { display: block; color: var(--quiet); font-size: 0.82rem; margin: 0.15rem 0 0.35rem; }
     .step.stuck .state { color: var(--alert); }
@@ -243,6 +245,7 @@
 <body>
   <header class="top">
     <p class="brand">TGA AI Sales Commander <span>prospección</span></p>
+    <p id="spend" class="spend">Tokens entrada 0 · salida 0 · búsquedas 0 · USD 0.0000</p>
     <div class="theme" role="group" aria-label="Tema">
       <button type="button" data-set-theme="light" id="theme-light">Claro</button>
       <button type="button" data-set-theme="dark" id="theme-dark">Oscuro</button>
@@ -260,11 +263,31 @@
         <div class="solo-row">
           <div id="prospecting-slot"></div>
           <div>
+            <p id="prospecting-week" class="quiet"></p>
+            <p><a id="prospecting-google" href="https://docs.google.com/spreadsheets/d/182UcIaq_u4TvzA9sMNj3wH5xkwxNNYlf/edit" target="_blank" rel="noreferrer">Abrir planilla</a></p>
+            <button class="quiet" id="connect-google" type="button">Conectar Google</button>
             <p id="prospecting-report" class="quiet"></p>
+            <div id="prospecting-choice" hidden>
+              <p class="quiet">¿Descargar la planilla?</p>
+              <div class="actions">
+                <button class="quiet" id="download-sheet" type="button">Sí, descargar</button>
+                <button class="quiet" id="skip-sheet" type="button">No</button>
+              </div>
+            </div>
             <button class="primary" id="start-prospecting" type="button">Arrancar prospección</button>
           </div>
         </div>
       </div>
+    </section>
+    <section class="panel floor" id="mail-panel">
+      <h2>Correo de Marketing</h2>
+      <p class="quiet">Arma un segmento por país y deja el borrador en HubSpot. El envío lo hacés vos.</p>
+      <label for="mail-chat">Para este mail</label>
+      <textarea id="mail-chat" placeholder="Che, este mail es para 300 en vez de mil."></textarea>
+      <p id="mail-reading" class="quiet"></p>
+      <div class="actions"><button class="primary" id="arm-drafts" type="button">Armar borradores</button></div>
+      <p id="mail-report" class="quiet"></p>
+      <ul id="mail-drafts"></ul>
     </section>
     <div class="workspace">
       <section class="panel">
@@ -371,6 +394,7 @@
     async function refreshSteps() {
       const response = await fetch("/api/steps");
       const floor = await response.json();
+      if (!response.ok || !Array.isArray(floor.steps)) return;
       const banner = document.querySelector("#floor-banner");
       if (floor.stuck) {
         banner.className = "floor-banner stuck";
@@ -381,13 +405,87 @@
       }
       document.querySelector("#steps").innerHTML = floor.steps.map(stepCard).join("");
       if (floor.prospecting) paintProspecting(floor.prospecting);
+      if (floor.mail) paintMail(floor.mail);
+      if (floor.spend && floor.spend.line) document.querySelector("#spend").textContent = floor.spend.line;
     }
+
+    let skippedSheet = null;
+    let mailChatSnapshot = null;
+
+    function paintMail(mail) {
+      document.querySelector("#mail-report").textContent = mail.report || "";
+      if (mail.reading) document.querySelector("#mail-reading").textContent = mail.reading;
+      const drafts = Array.isArray(mail.drafts) ? mail.drafts : [];
+      document.querySelector("#mail-drafts").innerHTML = drafts.map((draft) => (
+        "<li><a href=\"" + escapeHtml(draft.url) + "\" target=\"_blank\" rel=\"noreferrer\">" + escapeHtml(draft.name) + "</a> · " + Number(draft.count || 0) + "</li>"
+      )).join("");
+      const button = document.querySelector("#arm-drafts");
+      if (mail.state === "working") {
+        button.disabled = true;
+        button.textContent = "Armando";
+        return;
+      }
+      button.disabled = false;
+      if (button.textContent === "Armando") {
+        button.textContent = "Armar borradores";
+        mailChatSnapshot = null;
+      }
+    }
+
+    document.querySelector("#mail-chat").addEventListener("input", () => {
+      mailChatSnapshot = null;
+      const button = document.querySelector("#arm-drafts");
+      if (button.textContent !== "Armando") button.textContent = "Armar borradores";
+    });
+
+    document.querySelector("#arm-drafts").addEventListener("click", async () => {
+      const chat = document.querySelector("#mail-chat").value;
+      const button = document.querySelector("#arm-drafts");
+      if (mailChatSnapshot !== chat) {
+        const response = await fetch("/api/mail/plan", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ chat }),
+        });
+        const body = await response.json();
+        document.querySelector("#mail-reading").textContent = body.reading || body.error || "No pude leer el mensaje.";
+        if (response.ok) {
+          mailChatSnapshot = chat;
+          button.textContent = "Confirmar y armar";
+        }
+        return;
+      }
+      button.disabled = true;
+      button.textContent = "Armando";
+      const response = await fetch("/api/mail/start", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ chat }),
+      });
+      const body = await response.json();
+      if (!response.ok) {
+        button.disabled = false;
+        button.textContent = "Armar borradores";
+        mailChatSnapshot = null;
+        document.querySelector("#mail-report").textContent = body.error || body.report || "No pudo armar.";
+      }
+    });
 
     function paintProspecting(step) {
       document.querySelector("#prospecting-slot").innerHTML = stepCard(step);
-      document.querySelector("#prospecting-report").textContent = step.report || "";
+      const report = [step.report, step.sheetError].filter(Boolean).join(" ");
+      document.querySelector("#prospecting-report").textContent = report;
+      document.querySelector("#prospecting-week").textContent = step.weekLabel ? step.weekLabel + ": " + (step.weekCount || 0) + " de 200" : "";
+      const google = document.querySelector("#prospecting-google");
+      if (step.sheetUrl) google.href = step.sheetUrl;
+      const connect = document.querySelector("#connect-google");
+      const ready = step.googleConnected === true && !step.sheetError;
+      connect.hidden = false;
+      connect.disabled = ready;
+      connect.textContent = ready ? "Google conectado" : "Conectar Google";
+      document.querySelector("#prospecting-choice").hidden = step.offerSheet !== true || skippedSheet === report;
       const button = document.querySelector("#start-prospecting");
-      button.disabled = step.state === "working";
+      button.disabled = step.state === "working" || step.weekCount >= 200;
       button.textContent = step.state === "working" ? "Buscando" : "Arrancar prospección";
     }
 
@@ -401,9 +499,31 @@
         button.disabled = false;
         button.textContent = "Arrancar prospección";
         document.querySelector("#prospecting-report").textContent = body.error || "No pudo arrancar.";
+        document.querySelector("#prospecting-choice").hidden = true;
         return;
       }
       paintProspecting(body);
+    });
+
+    document.querySelector("#connect-google").addEventListener("click", async () => {
+      const response = await fetch("/api/google/connect");
+      const body = await response.json();
+      if (!response.ok) { alert(body.error); return; }
+      if (body.url) location.href = body.url;
+    });
+
+    document.querySelector("#download-sheet").addEventListener("click", () => {
+      const link = document.createElement("a");
+      link.href = "/api/prospecting/sheet";
+      link.download = "";
+      document.body.append(link);
+      link.click();
+      link.remove();
+    });
+
+    document.querySelector("#skip-sheet").addEventListener("click", () => {
+      skippedSheet = document.querySelector("#prospecting-report").textContent || "";
+      document.querySelector("#prospecting-choice").hidden = true;
     });
 
     const pauseMark = "<svg class='mark' viewBox='0 0 24 24' aria-hidden='true'><rect x='6' y='4' width='4.5' height='16' rx='1'/><rect x='13.5' y='4' width='4.5' height='16' rx='1'/></svg>";

@@ -5,7 +5,7 @@ from unittest.mock import patch
 os.environ.setdefault("OPENAI_API_KEY", "test-key-not-used")
 
 from steps import STEPS
-from steps.prospecting.step import client as prospecting_client
+from steps.prospecting.step import NO_SIGNAL, client as prospecting_client
 from config import MODELS
 from shared.openai_client import SharedClient, client
 
@@ -33,8 +33,9 @@ class SharedOpenAIClientTest(unittest.TestCase):
 
         fake = FakeClient()
         text = STEPS[0](fake).run("pedido de prueba")
-        self.assertEqual(text, "listo")
+        self.assertEqual(text, NO_SIGNAL)
         self.assertEqual(calls[0]["model"], MODELS["prospecting"])
+        self.assertEqual(calls[0]["tools"][0]["type"], "web_search")
         self.assertIs(STEPS[0](client).client, client)
 
     def test_missing_key_does_not_open_a_connection(self) -> None:

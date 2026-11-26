@@ -67,10 +67,17 @@ export function saveApiKeys(
     if (typeof value !== "string" || value.trim() === "") {
       continue;
     }
+    updates[key] = value.trim();
+  }
+  saveEnvValues(path, updates, env);
+  return credentialStatus(env);
+}
+
+export function saveEnvValues(path: string, updates: Record<string, string>, env: NodeJS.ProcessEnv = process.env): void {
+  for (const value of Object.values(updates)) {
     if (value.includes("\n") || value.includes("\r")) {
       throw new Error("La clave no puede tener saltos de línea.");
     }
-    updates[key] = value.trim();
   }
   let text = "";
   try {
@@ -106,5 +113,4 @@ export function saveApiKeys(
   }
   const body = lines.join("\n").replace(/\n*$/, "\n");
   writeFileSync(path, body, { mode: 0o600 });
-  return credentialStatus(env);
 }
