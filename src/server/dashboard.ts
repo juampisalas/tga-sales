@@ -214,6 +214,11 @@ export function createDashboard(
         return sendJson(res, 200, mailView);
       }
       const campaignId = url.pathname.match(/^\/api\/campaigns\/([^/]+)\/(start|pause|resume|stop|filters|template)$/);
+      if (req.method === "POST" && url.pathname === "/api/cancel") {
+        const result = await orchestrator.cancelSearches();
+        notify();
+        return sendJson(res, 200, result);
+      }
       if (req.method === "POST" && url.pathname === "/api/interpret") {
         const instruction = stringField(body, "instruction");
         const result = await orchestrator.prepareInstruction(instruction);

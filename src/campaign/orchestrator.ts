@@ -13,6 +13,13 @@ import { executionPlan } from "./plans.ts";
 import { CampaignStore } from "./store.ts";
 import { isTerminal, type Campaign, type CampaignEvent } from "./types.ts";
 
+export type SavedSearchProfile = {
+  countries: string[];
+  industries: string[];
+  roles: string[];
+  minEmployees: number;
+};
+
 export type LiveSearch =
   | { ok: true; observation: SalesSearchRead }
   | { ok: false; reason: string };
@@ -20,6 +27,10 @@ export type LiveSearch =
 export type BrowserGate = {
   canSearch(): Promise<{ ok: boolean; reason: string }>;
   readSearch?(): Promise<LiveSearch>;
+  openSearch?(url: string): Promise<LiveSearch>;
+  searchLink?(instruction: string, profile: SavedSearchProfile): Promise<{ url: string } | { error: string }>;
+  prepareSearch?(roles: string[]): Promise<{ ok: true; detail: string; added?: boolean } | { ok: false; reason: string }>;
+  nextPage?(): Promise<{ ok: true; turned: boolean } | { ok: false; reason: string }>;
 };
 
 export class Orchestrator {
@@ -74,6 +85,40 @@ export class Orchestrator {
     for (let index = 0; index < requests.length; index += 1) {
       const part = requests[index] ?? instruction;
       const interpreted = interpretInstruction(part, this.store.getDefaults());
+      if (addOnly(part)) {
+        interpreted.config.countries = [];
+        interpreted.config.roles = [];
+        interpreted.config.industries = [];
+        interpreted.config.warnings = [
+          ...interpreted.config.warnings,
+          "No busca por país ni cambia filtros. Solo pulsa Add en la pestaña abierta.",
+        ];
+        interpreted.config.salesNavigator = salesNavigatorQuery(interpreted.config);
+      } else if (keepsOpenSearch(part)) {
+        keepPreviousSearch(interpreted, this.store.listCampaigns());
+        interpreted.config.warnings = [
+          ...interpreted.config.warnings,
+          "Sigue en la pestaña abierta. No abre otra página de Sales Navigator.",
+        ];
+      } else if (this.gate.searchLink) {
+        const defaults = this.store.getDefaults();
+        const namedIndustries = interpreted.config.explicitFields.includes("industries");
+        const linked = await this.gate.searchLink(part, {
+          countries: interpreted.config.countries,
+          industries: namedIndustries ? interpreted.config.industries : defaults.industries,
+          roles: interpreted.config.roles,
+          minEmployees: interpreted.config.minEmployees,
+        });
+        if ("url" in linked) {
+          interpreted.config.salesNavigator = {
+            ...interpreted.config.salesNavigator,
+            url: linked.url,
+            notes: [...interpreted.config.salesNavigator.notes, "Este enlace usa el perfil guardado, incluido el tamaño de empresa, y lo que el pedido cambia."],
+          };
+        } else {
+          interpreted.config.warnings = [...interpreted.config.warnings, linked.error];
+        }
+      }
       if (index > 0) {
         interpreted.queueAfterCurrent = true;
       }
@@ -138,51 +183,231 @@ export class Orchestrator {
 
   async start(id: string): Promise<Campaign> {
     const current = this.require(id);
-    if (current.config.countries.length === 0) {
+    if (current.config.countries.length === 0 && !addOnly(current.instruction)) {
       throw new Error("La campaña no tiene países. Corregí los filtros antes de iniciar.");
     }
     await this.transition(id, { type: "start" });
-    for (const line of executionPlan(this.require(id).config)) {
+    const lines = executionPlan(this.require(id).config);
+    if (keepsOpenSearch(current.instruction) || addOnly(current.instruction)) {
+      lines[0] = "Navigator: sigue en la pestaña abierta. No abre otra página de Sales Navigator.";
+    }
+    for (const line of lines) {
       this.store.addEvent(id, line, now());
     }
     const gate = await this.gate.canSearch();
-    if (!gate.ok || !this.gate.readSearch) {
+    const haltedBeforeRead = this.halted(id);
+    if (haltedBeforeRead) {
+      return haltedBeforeRead;
+    }
+    if (!gate.ok || (!this.gate.openSearch && !this.gate.readSearch)) {
       return this.transition(id, { type: "navigator_blocked", reason: gate.reason });
+    }
+    const opened = await this.openPreparedSearch(id);
+    if (opened) {
+      return opened;
     }
     return this.recordOpenSearch(id);
   }
 
-  private async recordOpenSearch(id: string): Promise<Campaign> {
-    const readSearch = this.gate.readSearch;
-    if (!readSearch) {
-      return this.transition(id, { type: "navigator_blocked", reason: "No hay una pestaña de Sales Navigator para leer." });
-    }
-    const read = await readSearch();
-    if (!read.ok) {
-      return this.transition(id, { type: "navigator_blocked", reason: read.reason });
-    }
+  private async openPreparedSearch(id: string): Promise<Campaign | null> {
     const campaign = this.require(id);
-    const decision = searchFitsCampaign(read.observation, campaign.config.countries);
+    if (!this.gate.openSearch || addOnly(campaign.instruction) || keepsOpenSearch(campaign.instruction)) {
+      return null;
+    }
+    const opened = await this.gate.openSearch(campaign.config.salesNavigator.url);
+    if (this.halted(id)) {
+      return this.require(id);
+    }
+    if (!opened.ok) {
+      return this.transition(id, { type: "navigator_blocked", reason: opened.reason });
+    }
+    return null;
+  }
+
+  continueAfterAdd(id: string): Promise<Campaign> {
+    const current = this.require(id);
+    if (current.status !== "running" || (current.step !== "select" && current.step !== "search")) {
+      return Promise.resolve(current);
+    }
+    return this.recordOpenSearch(id);
+  }
+
+  private loadPage(url: string): Promise<LiveSearch | undefined> {
+    if (this.gate.readSearch) {
+      return this.gate.readSearch();
+    }
+    if (this.gate.openSearch) {
+      return this.gate.openSearch(url);
+    }
+    return Promise.resolve(undefined);
+  }
+
+  private async recordOpenSearch(id: string): Promise<Campaign> {
+    let seenPage: number | null = null;
+    let pendingTurn = this.require(id).step === "select";
+    for (let guard = 0; guard < 250; guard += 1) {
+      if (this.halted(id)) {
+        return this.require(id);
+      }
+      const campaign = this.require(id);
+      if (campaign.step === "select") {
+        if (!/pulsé/.test(campaign.report ?? "") && this.gate.prepareSearch) {
+          const acted = await this.gate.prepareSearch(campaign.config.roles);
+          if (this.halted(id)) {
+            return this.require(id);
+          }
+          if (!acted.ok) {
+            await this.transition(id, { type: "navigator_blocked", reason: acted.reason });
+            return this.require(id);
+          }
+          const clicked = acted.added ?? /pulsé/.test(acted.detail);
+          if (!clicked) {
+            if (/sigue cargando/.test(acted.detail)) {
+              continue;
+            }
+            return this.require(id);
+          }
+          const current = this.require(id);
+          current.report = acted.detail;
+          current.updatedAt = now();
+          this.persist(current);
+          this.store.addEvent(id, acted.detail, current.updatedAt);
+          pendingTurn = true;
+        }
+        const reached = !addOnly(campaign.instruction) && campaign.found >= campaign.config.targetContacts;
+        if (!pendingTurn || !this.gate.nextPage || reached) {
+          return campaign;
+        }
+        const turned = await this.turnPage(id);
+        pendingTurn = false;
+        if (!turned) {
+          return this.require(id);
+        }
+        continue;
+      }
+      if (campaign.step !== "search") {
+        return campaign;
+      }
+      const outcome = await this.readOnePage(id, seenPage);
+      if (outcome === "stop") {
+        return this.require(id);
+      }
+      if (outcome === "retry") {
+        continue;
+      }
+      seenPage = outcome.page;
+      pendingTurn = outcome.added;
+    }
+    return this.require(id);
+  }
+
+  private async turnPage(id: string): Promise<boolean> {
+    if (!this.gate.nextPage) {
+      return false;
+    }
+    const result = await this.gate.nextPage();
+    if (this.halted(id)) {
+      return false;
+    }
+    if (!result.ok) {
+      await this.transition(id, { type: "navigator_blocked", reason: result.reason });
+      return false;
+    }
+    const next = await this.transition(id, { type: "page_turned", exhausted: !result.turned });
+    if (!result.turned) {
+      next.report = `No hay más páginas. Encontrados: ${next.found}. Importados verificados: ${next.imported}. Omitidos: ${next.skipped}.`;
+      this.persist(next);
+      return false;
+    }
+    return this.require(id).step === "search";
+  }
+
+  private async readOnePage(id: string, seenPage: number | null): Promise<"stop" | "retry" | { page: number | null; added: boolean }> {
+    const campaign = this.require(id);
+    let read = await this.loadPage(campaign.config.salesNavigator.url);
+    for (let attempt = 0; attempt < 10 && read?.ok && pageIsLoading(read.observation); attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      if (this.halted(id)) {
+        return "stop";
+      }
+      read = await this.loadPage(campaign.config.salesNavigator.url);
+    }
+    if (read?.ok && pageIsLoading(read.observation)) {
+      return "retry";
+    }
+    const haltedAfterRead = this.halted(id);
+    if (haltedAfterRead) {
+      return "stop";
+    }
+    if (!read) {
+      await this.transition(id, { type: "navigator_blocked", reason: "No hay una pestaña de Sales Navigator para leer." });
+      return "stop";
+    }
+    if (!read.ok) {
+      await this.transition(id, { type: "navigator_blocked", reason: read.reason });
+      return "stop";
+    }
+    if (seenPage !== null && read.observation.page !== null && read.observation.page === seenPage) {
+      return "stop";
+    }
+    const decision = searchFitsCampaign(
+      read.observation,
+      addOnly(campaign.instruction) ? read.observation.pageCountries : campaign.config.countries,
+    );
     if (read.observation.kind === "security" || read.observation.kind === "login") {
       const blocked = await this.transition(id, { type: "security" });
       blocked.report = `${decision.text} Encontrados: ${blocked.found}. Importados verificados: ${blocked.imported}. Omitidos: ${blocked.skipped}.`;
       this.persist(blocked);
-      return this.require(id);
+      return "stop";
     }
-    if (!decision.fits) {
-      return this.transition(id, { type: "navigator_blocked", reason: decision.text });
+    if (addOnly(campaign.instruction)) {
+      if (read.observation.kind !== "search") {
+        await this.transition(id, { type: "navigator_blocked", reason: decision.text });
+        return "stop";
+      }
+    } else if (!decision.fits) {
+      await this.transition(id, { type: "navigator_blocked", reason: decision.text });
+      return "stop";
+    }
+    let actionDetail = "";
+    let added = false;
+    if (this.gate.prepareSearch) {
+      const acted = await this.gate.prepareSearch(campaign.config.roles);
+      const haltedAfterAction = this.halted(id);
+      if (haltedAfterAction) {
+        return "stop";
+      }
+      if (!acted.ok) {
+        await this.transition(id, { type: "navigator_blocked", reason: acted.reason });
+        return "stop";
+      }
+      actionDetail = acted.detail;
+      added = acted.added ?? /pulsé/.test(acted.detail);
+      if (!added && /sigue cargando/.test(acted.detail)) {
+        return "retry";
+      }
+    }
+    const haltedBeforePage = this.halted(id);
+    if (haltedBeforePage) {
+      return "stop";
     }
     const seen = await this.transition(id, {
       type: "search_page",
       foundOnPage: read.observation.visibleLeads,
-      exhausted: read.observation.visibleLeads === 0,
+      exhausted: pageIsLastEmpty(read.observation),
     });
     if (seen.status === "running") {
-      seen.report = `${decision.text} Encontrados: ${seen.found}. Importados verificados: ${seen.imported}. Omitidos: ${seen.skipped}.`;
+      const reading = actionDetail
+        ? decision.text.replace(/Surfe está visible\. No se pulsó\.|Surfe no aparece en la página\./, actionDetail)
+        : decision.text;
+      seen.report = `${reading} Encontrados: ${seen.found}. Importados verificados: ${seen.imported}. Omitidos: ${seen.skipped}.`;
       this.persist(seen);
       this.store.addEvent(id, seen.report, now());
     }
-    return this.require(id);
+    if (seen.status !== "running" || !added) {
+      return "stop";
+    }
+    return { page: read.observation.page, added: true };
   }
 
   pause(id: string): Promise<Campaign> {
@@ -195,6 +420,26 @@ export class Orchestrator {
 
   stop(id: string): Promise<Campaign> {
     return this.transition(id, { type: "stop" });
+  }
+
+  private halted(id: string): Campaign | null {
+    const current = this.require(id);
+    return isTerminal(current.status) ? current : null;
+  }
+
+  async cancelSearches(): Promise<{ stopped: number }> {
+    let stopped = 0;
+    for (;;) {
+      const open = this.store.listCampaigns().find((campaign) =>
+        campaign.status === "running" || campaign.status === "paused" || campaign.status === "queued" || campaign.status === "filters_ready"
+      );
+      if (!open || stopped > 40) {
+        break;
+      }
+      await this.stop(open.id);
+      stopped += 1;
+    }
+    return { stopped };
   }
 
   async transition(id: string, event: CampaignEvent): Promise<Campaign> {
@@ -319,6 +564,40 @@ function normalizeCountries(values: string[]): CountryLabel[] {
   return labels;
 }
 
+function addOnly(instruction: string): boolean {
+  const folded = fold(instruction);
+  return /\bsolo (?:toca |tocalo |agrega |agregar |pulsa |hace )?add\b/.test(folded)
+    || /\bsin buscar\b/.test(folded)
+    || /\bno busques\b/.test(folded);
+}
+
+function keepsOpenSearch(instruction: string): boolean {
+  const folded = fold(instruction);
+  return /\b(segui|seguir|continua|continuar|no cambies|sin cambiar)\b/.test(folded);
+}
+
+function keepPreviousSearch(interpreted: ReturnType<typeof interpretInstruction>, campaigns: Campaign[]): void {
+  const previous = [...campaigns].reverse().find((campaign) => campaign.config.countries.length > 0 && !keepsOpenSearch(campaign.instruction));
+  if (!previous) {
+    return;
+  }
+  interpreted.config.countries = [...previous.config.countries];
+  interpreted.config.priorityCountry = previous.config.priorityCountry;
+  interpreted.config.roles = [];
+  interpreted.config.industries = [];
+  interpreted.config.minEmployees = previous.config.minEmployees;
+  interpreted.config.targetContacts = previous.config.targetContacts;
+  interpreted.config.salesNavigator = salesNavigatorQuery(interpreted.config);
+}
+
+function pageIsLoading(read: { visibleLeads: number; page: number | null; pageCount: number | null }): boolean {
+  return read.visibleLeads === 0 && !pageIsLastEmpty(read);
+}
+
+function pageIsLastEmpty(read: { visibleLeads: number; page: number | null; pageCount: number | null }): boolean {
+  return read.visibleLeads === 0 && read.page !== null && read.pageCount !== null && read.page >= read.pageCount;
+}
+
 function now(): string {
   return new Date().toISOString();
 }
@@ -356,6 +635,8 @@ function eventMessage(event: CampaignEvent, campaign: Campaign): string {
     case "duplicate_seen":
       return `${event.count} duplicados omitidos. No se contaron como nuevos.`;
     case "next_page":
+      return event.exhausted ? "No hay más páginas." : "Siguiente página.";
+    case "page_turned":
       return event.exhausted ? "No hay más páginas." : "Siguiente página.";
     default:
       return "Evento registrado.";

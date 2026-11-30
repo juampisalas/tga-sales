@@ -86,6 +86,15 @@ test("si no hay suficientes contactos informa el número real", () => {
   assert.match(current.report ?? "", /40 de 100/);
 });
 
+test("después de Add se puede pasar de página sin contar importados", () => {
+  let current = reduceCampaign(campaign(), { type: "start" });
+  current = reduceCampaign(current, { type: "search_page", foundOnPage: 25, exhausted: false });
+  current = reduceCampaign(current, { type: "page_turned", exhausted: false });
+  assert.equal(current.step, "search");
+  assert.equal(current.status, "running");
+  assert.equal(current.imported, 0);
+});
+
 test("el objetivo verificado cierra la campaña", () => {
   let current = reduceCampaign(campaign(), { type: "start" });
   current.config = { ...current.config, targetContacts: 2 };

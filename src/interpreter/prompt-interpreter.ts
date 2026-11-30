@@ -119,6 +119,7 @@ export function interpretInstruction(
   now: Date = new Date(),
 ): InterpretedCampaign {
   const config = cloneDefaults(defaults);
+  config.industries = [];
   const warnings: string[] = [];
   const explicit = new Set<string>();
   const { text, queueAfterCurrent } = splitQueuedRequest(instruction);
@@ -291,12 +292,9 @@ function assignToday(
 function applyMarketRules(
   config: DefaultConfig,
   explicit: Set<string>,
-  warnings: string[],
+  _warnings: string[],
 ): { offer: "studio" | "portal-mla"; listCountry: string } {
   if (!explicit.has("minEmployees")) {
-    if (config.countries.includes("Chile") && config.countries.some((country) => country !== "Chile")) {
-      warnings.push("Chile junto con otros países usa el mínimo de 1000. Para empresas chilenas desde 200, pedila en una lista aparte.");
-    }
     config.minEmployees = employeeMinimum(config.countries);
   }
   if (!explicit.has("roles") && config.countries.length === 1 && config.countries[0] === "Chile") {

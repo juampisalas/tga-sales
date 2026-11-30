@@ -19,11 +19,11 @@ export function parseSalesSearch(snapshot: string): SalesSearchRead {
   const url = firstMatch(snapshot, /^- Page URL:\s*(\S+)/m) ?? "";
   const pageMatch = snapshot.match(/Página (\d+) de (\d+)/);
   const resultLabel = resultCount(snapshot);
-  const filterSummary = filterLine(snapshot);
+  const filterSummary = filterLine(snapshot) || regionPillSummary(snapshot);
   const names = new Set(
     [...snapshot.matchAll(/checkbox "Añadir (.*?) a la selección"/g)].map((match) => match[1]),
   );
-  const security = /captcha|checkpoint|challenge|authwall|verificación de seguridad/i.test(`${url}\n${snapshot}`);
+  const security = /captcha|checkpoint|authwall|\/challenge\b|verificación de seguridad/i.test(`${url}\n${title}`);
   const login = /linkedin\.com\/(?:login|uas\/login)/i.test(url);
   const people = /\/sales\/search\/people/i.test(url);
   const kind = security ? "security" : login ? "login" : people ? "search" : "other";
@@ -72,6 +72,20 @@ export function searchFitsCampaign(read: SalesSearchRead, campaignCountries: rea
     fits: true,
     text: `Búsqueda leída en la pestaña abierta. ${page}${size}En esta página hay ${read.visibleLeads} contactos visibles. Filtros: ${where}. No se seleccionó a nadie. ${surfe}`,
   };
+}
+
+function regionPillSummary(snapshot: string): string {
+  const labels: string[] = [];
+  for (const match of snapshot.matchAll(/title="([^"]+)"/g)) {
+    labels.push(match[1] ?? "");
+  }
+  for (const match of snapshot.matchAll(/aria-label="([^"]+)"/g)) {
+    labels.push(match[1] ?? "");
+  }
+  for (const match of snapshot.matchAll(/_pill-text_[^"]*">\s*([^<]+)/g)) {
+    labels.push(match[1] ?? "");
+  }
+  return countriesIn(labels.join("\n")).join(", ");
 }
 
 function countriesIn(summary: string): CountryLabel[] {

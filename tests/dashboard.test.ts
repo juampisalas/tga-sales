@@ -63,11 +63,13 @@ test("el panel muestra el chat y los controles", async () => {
     assert.equal(response.status, 200);
     assert.match(html, /TGA AI Sales Commander/);
     assert.match(html, /Preparar esta búsqueda/);
+    assert.match(html, /Seguir en esta página/);
     assert.match(html, /Usar configuración predeterminada/);
     assert.match(html, /Iniciar búsqueda/);
     assert.match(html, /Pausar/);
     assert.match(html, /Reanudar/);
     assert.match(html, /Detener/);
+    assert.match(html, /Cancelar búsqueda/);
     assert.match(html, /Guardar plantilla/);
     assert.match(html, /id="keys"/);
     assert.match(html, /Guardar claves/);

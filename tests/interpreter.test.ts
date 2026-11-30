@@ -41,10 +41,10 @@ test("200 empresas no cambia la cantidad de contactos", () => {
   assert.ok(result.config.warnings.some((warning) => warning.includes("empresas")));
 });
 
-test("solo Chile excluye los otros países y conserva el resto", () => {
+test("solo Chile excluye los otros países y no inventa rubros", () => {
   const result = interpretInstruction("Solo Chile");
   assert.deepEqual(result.config.countries, ["Chile"]);
-  assert.deepEqual(result.config.industries, TGA_DEFAULTS.industries);
+  assert.deepEqual(result.config.industries, []);
   assert.equal(result.config.minEmployees, 200);
   assert.equal(result.config.targetContacts, TGA_DEFAULTS.targetContacts);
   assert.equal(result.config.offer, "portal-mla");
@@ -55,7 +55,7 @@ test("Chile y Argentina quedan como únicos países", () => {
   const result = interpretInstruction("Quiero contactos de Chile y Argentina");
   assert.deepEqual(result.config.countries, ["Chile", "Argentina"]);
   assert.equal(result.config.priorityCountry, "Chile");
-  assert.equal(result.config.minEmployees, 1000);
+  assert.equal(result.config.minEmployees, 200);
 });
 
 test("México tiene prioridad sobre Argentina", () => {
@@ -81,22 +81,16 @@ test("varias industrias reemplazan la lista y una exclusión las recorta", () =>
   const many = interpretInstruction("Necesito contactos de retail y logística");
   assert.deepEqual(many.config.industries, ["logística", "retail"]);
   const excluded = interpretInstruction("Necesito contactos, excepto minería y retail", cloneDefaults(), MEXICO_DAY);
-  assert.deepEqual(excluded.config.industries, [
-    "supermercados",
-    "logística",
-    "industria",
-    "salud",
-    "farmacias",
-    "bancos",
-    "franquicias",
-    "automotriz",
-    "educación corporativa",
-  ]);
+  assert.deepEqual(excluded.config.industries, []);
+  const cut = interpretInstruction("Necesito contactos de retail y logística, excepto retail");
+  assert.deepEqual(cut.config.industries, ["logística"]);
 });
 
-test("sin industria mencionada conserva las predeterminadas", () => {
+test("sin industria mencionada no agrega rubros", () => {
   const result = interpretInstruction("Necesito 80 contactos", cloneDefaults(), CHILE_DAY);
-  assert.deepEqual(result.config.industries, TGA_DEFAULTS.industries);
+  assert.deepEqual(result.config.industries, []);
+  const query = decodeURIComponent(new URL(result.config.salesNavigator.url).searchParams.get("query") ?? "");
+  assert.doesNotMatch(query, /INDUSTRY/);
   assert.deepEqual(result.config.countries, ["Chile"]);
   assert.equal(result.config.targetContacts, 80);
   assert.equal(result.config.minEmployees, 200);
@@ -107,7 +101,7 @@ test("directores de capacitación reemplaza los cargos", () => {
   assert.deepEqual(result.config.roles, ["Directores de capacitación"]);
   assert.deepEqual(result.config.countries, ["Argentina"]);
   assert.equal(result.config.priorityCountry, "Argentina");
-  assert.equal(result.config.minEmployees, 1000);
+  assert.equal(result.config.minEmployees, 200);
   assert.equal(result.config.offer, "studio");
 });
 
@@ -135,7 +129,7 @@ test("la continuación queda en cola con Argentina y salud", () => {
   assert.equal(result.config.targetContacts, 100);
   assert.deepEqual(result.config.countries, ["Argentina"]);
   assert.deepEqual(result.config.industries, ["salud"]);
-  assert.equal(result.config.minEmployees, 1000);
+  assert.equal(result.config.minEmployees, 200);
   assert.equal(result.config.offer, "studio");
 });
 
@@ -162,12 +156,22 @@ test("la configuración predeterminada no trae cambios", () => {
   assert.equal(result.config.offer, "portal-mla");
 });
 
+test("un pedido de Brasil con cargos no arrastra los rubros de TGA", () => {
+  const result = interpretInstruction("necesito 1000 contactos de brasil en capacitacion y RRHH");
+  assert.deepEqual(result.config.countries, ["Brasil"]);
+  assert.deepEqual(result.config.roles, ["capacitación", "RR. HH."]);
+  assert.deepEqual(result.config.industries, []);
+  const query = decodeURIComponent(new URL(result.config.salesNavigator.url).searchParams.get("query") ?? "");
+  assert.doesNotMatch(query, /INDUSTRY/);
+  assert.doesNotMatch(query, /retail/);
+});
+
 test("500 de México usa ese país y esa cantidad", () => {
   const result = interpretInstruction("Necesito 500 contactos de México de retail");
   assert.deepEqual(result.config.countries, ["México"]);
   assert.equal(result.config.targetContacts, 500);
   assert.deepEqual(result.config.industries, ["retail"]);
-  assert.equal(result.config.minEmployees, 1000);
+  assert.equal(result.config.minEmployees, 200);
   assert.equal(result.config.listCountry, "México");
   assert.equal(result.config.offer, "studio");
   assert.ok(result.config.salesNavigator.pending.includes("México"));
@@ -178,7 +182,7 @@ test("300 de México y después 200 de Chile son dos listas", () => {
   assert.equal(mexico?.queueAfterCurrent, false);
   assert.deepEqual(mexico?.config.countries, ["México"]);
   assert.equal(mexico?.config.targetContacts, 300);
-  assert.equal(mexico?.config.minEmployees, 1000);
+  assert.equal(mexico?.config.minEmployees, 200);
   assert.equal(chile?.queueAfterCurrent, true);
   assert.deepEqual(chile?.config.countries, ["Chile"]);
   assert.equal(chile?.config.targetContacts, 200);

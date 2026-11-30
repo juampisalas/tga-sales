@@ -298,6 +298,8 @@
         <div class="examples" id="examples"></div>
         <div class="actions">
           <button class="primary" id="prepare" type="button">Preparar esta búsqueda</button>
+          <button class="quiet" id="continue-here" type="button">Seguir en esta página</button>
+          <button class="quiet" id="cancel-search" type="button">Cancelar búsqueda</button>
           <button class="quiet" id="use-default" type="button">Usar configuración predeterminada</button>
         </div>
       </section>
@@ -344,7 +346,7 @@
 
     <section class="panel stack">
       <h2>Si no nombrás un filtro</h2>
-      <p class="quiet">Estos valores se usan solos. Lo que escribas en el pedido reemplaza únicamente ese dato.</p>
+      <p class="quiet">País, tamaño, cargos y cantidad se completan con estos valores si no los escribís. Los rubros entran solo si los pedís.</p>
       <form id="keys">
         <p class="quiet">Cada persona escribe acá su clave. Queda en esta máquina y no se publica.</p>
         <table>
@@ -568,6 +570,7 @@
     const reviewBody = document.querySelector("#review-body");
     const emptyReview = document.querySelector("#empty-review");
     let currentId = null;
+    let reviewEpoch = 0;
 
     function applyTheme(theme) {
       const next = theme === "dark" ? "dark" : "light";
@@ -591,11 +594,13 @@
     });
 
     document.querySelector("#prepare").addEventListener("click", () => postInstruction("/api/interpret", { instruction: instruction.value }));
+    document.querySelector("#continue-here").addEventListener("click", () => continueHere());
+    document.querySelector("#cancel-search").addEventListener("click", () => haltSearch());
     document.querySelector("#use-default").addEventListener("click", () => postInstruction("/api/default", {}));
     document.querySelector("#start").addEventListener("click", () => act("start"));
     document.querySelector("#pause").addEventListener("click", () => act("pause"));
     document.querySelector("#resume").addEventListener("click", () => act("resume"));
-    document.querySelector("#stop").addEventListener("click", () => act("stop"));
+    document.querySelector("#stop").addEventListener("click", () => haltSearch());
     document.querySelector("#save-template").addEventListener("click", () => act("template"));
     document.querySelector("#defaults").addEventListener("submit", async (event) => {
       event.preventDefault();
@@ -614,6 +619,23 @@
       await refresh();
     });
 
+    async function continueHere() {
+      const response = await fetch("/api/interpret", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ instruction: "segui agregando" })
+      });
+      const body = await response.json();
+      if (!response.ok) { alert(body.error); return; }
+      currentId = body.campaign.id;
+      showCampaign(body.campaign, body.queued);
+      if (body.queued || body.campaign.status !== "filters_ready") {
+        await refresh();
+        return;
+      }
+      await act("start");
+    }
+
     async function postInstruction(path, payload) {
       const response = await fetch(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload) });
       const body = await response.json();
@@ -623,10 +645,42 @@
       await refresh();
     }
 
+    async function haltSearch() {
+      const epoch = ++reviewEpoch;
+      const stopButton = document.querySelector("#stop");
+      const cancelButton = document.querySelector("#cancel-search");
+      stopButton.disabled = true;
+      cancelButton.disabled = true;
+      reviewBody.hidden = false;
+      emptyReview.hidden = true;
+      document.querySelector("#mode").textContent = "Deteniendo…";
+      const response = await fetch("/api/cancel", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+      if (epoch !== reviewEpoch) return;
+      if (!response.ok) {
+        stopButton.disabled = false;
+        cancelButton.disabled = false;
+        const body = await response.json();
+        alert(body.error || "No pude detener la búsqueda.");
+        return;
+      }
+      await refresh();
+      if (epoch !== reviewEpoch) return;
+      const mode = document.querySelector("#mode").textContent;
+      if (!mode.includes("Detenida")) {
+        document.querySelector("#mode").textContent = "Búsqueda detenida.";
+        document.querySelector("#report").textContent = "Se detuvo la búsqueda y la cola. Prepará otra para iniciar.";
+        document.querySelector("#start").disabled = true;
+        document.querySelector("#stop").disabled = true;
+      }
+      cancelButton.disabled = false;
+    }
+
     async function act(action) {
       if (!currentId) return;
+      const epoch = reviewEpoch;
       const response = await fetch("/api/campaigns/" + currentId + "/" + action, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
       const body = await response.json();
+      if (epoch !== reviewEpoch) return;
       if (!response.ok) { alert(body.error); return; }
       if (action === "template") { await refresh(); return; }
       showCampaign(body, false);
@@ -644,7 +698,7 @@
       document.querySelector("#filters").innerHTML = [
         line("Países", config.countries.join(", ")),
         line("Prioridad", config.priorityCountry),
-        line("Rubros", config.industries.join(", ")),
+        line("Rubros", config.industries.length ? config.industries.join(", ") : "no aplica"),
         line("Tamaño mínimo", config.minEmployees + " empleados"),
         line("Cargos", config.roles.join(", ")),
         line("Objetivo", config.targetContacts + " contactos"),
@@ -661,7 +715,7 @@
       document.querySelector("#error-count").textContent = String(campaign.errors.length);
       const ratio = config.targetContacts ? Math.min(100, Math.round((campaign.imported / config.targetContacts) * 100)) : 0;
       document.querySelector("#bar").style.width = ratio + "%";
-      document.querySelector("#report").textContent = campaign.report || "Todavía no hay resultados. Iniciar no abre Chrome ni pulsa Surfe mientras la extensión no pueda usar la sesión.";
+      document.querySelector("#report").textContent = campaign.report || "Todavía no hay resultados. Iniciar abre el enlace de la búsqueda y después sigue con Surfe.";
       document.querySelector("#error-log").innerHTML = campaign.errors.map((error) => "<li class='error'>" + escapeHtml(error.message) + "</li>").join("");
       document.querySelector("#start").disabled = campaign.status !== "filters_ready";
       document.querySelector("#pause").disabled = campaign.status !== "running";
@@ -682,8 +736,10 @@
     }
 
     async function refresh() {
+      const epoch = reviewEpoch;
       const response = await fetch("/api/state");
       const state = await response.json();
+      if (epoch !== reviewEpoch) return;
       const defaults = state.defaults;
       document.querySelector("#d-countries").value = defaults.countries.join(", ");
       document.querySelector("#d-priority").value = defaults.priorityCountry;

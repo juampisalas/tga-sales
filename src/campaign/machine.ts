@@ -61,6 +61,13 @@ export function reduceCampaign(campaign: Campaign, event: CampaignEvent): Campai
       }
       next.step = "search";
       return next;
+    case "page_turned":
+      assertStep(next, "select");
+      if (event.exhausted) {
+        return finishShort(next);
+      }
+      next.step = "search";
+      return next;
     case "duplicate_seen":
       assertStatus(next, ["running"], "Duplicados");
       next.skipped += event.count;

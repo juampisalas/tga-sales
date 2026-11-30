@@ -52,7 +52,7 @@ export const TGA_DEFAULTS: DefaultConfig = {
     "automotriz",
     "educación corporativa",
   ],
-  minEmployees: 1000,
+  minEmployees: 200,
   roles: [...STUDIO_ROLES],
   targetContacts: 500,
   maxBatch: 25,
@@ -80,6 +80,6 @@ export function cloneDefaults(config: DefaultConfig = TGA_DEFAULTS): DefaultConf
   };
 }
 
-export function employeeMinimum(countries: readonly CountryLabel[]): number {
-  return countries.length > 0 && countries.every((country) => country === "Chile") ? 200 : 1000;
+export function employeeMinimum(_countries: readonly CountryLabel[]): number {
+  return 200;
 }

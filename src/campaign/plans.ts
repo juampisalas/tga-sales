@@ -17,7 +17,7 @@ export function executionPlan(config: Campaign["config"]): string[] {
   const offer = config.offer === "portal-mla" ? "Portal MLA y sus juegos" : "Early Bird Studio";
   const chileBlock = config.countries.includes("Chile") ? " En Chile tampoco mutualidades ni OTEC." : "";
   return [
-    `Navigator: hace clic en los filtros en la pestaña ya abierta. El navegador no se abre. Oferta ${offer}. ${search.url}`,
+    `Navigator: abre el enlace de la búsqueda en Chrome y después sigue en esa pestaña. Oferta ${offer}. ${search.url}`,
     `Lista: el primer ${list.control} elige Create a new list y el paso escribe ${list.typedName}. Surfe pone la fecha. Los siguientes Add 25 to a list entran en esa lista.`,
     `Selection: lote máximo ${selection.maxBatch}. No entran consultoras de nivel 3.${chileBlock} Se omiten contactos ya importados y, si corresponde, empresas ya procesadas.`,
     `Surfe: revisa errores de carga, cuenta solo contactos con mail en HubSpot y recién ahí habilita otro Add 25 to a list. ${surfe.reason}`,
