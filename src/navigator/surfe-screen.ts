@@ -65,6 +65,34 @@ export function surfePanelVisible(lines: readonly OcrLine[]): boolean {
   });
 }
 
+export function surfePanelIdle(lines: readonly OcrLine[]): boolean {
+  if (surfeBatchBusy(lines)) {
+    return false;
+  }
+  const text = lines.map((line) => fold(line.text)).join("\n");
+  return /(?:^|\s)add \d+\b/.test(text) || /\b0 selected\b/.test(text);
+}
+
+/** The export often finishes in the Sales Navigator panel and never opens a Surfe tab. */
+export function exportWatchDecision(input: {
+  exportLines: readonly OcrLine[] | null;
+  panelLines: readonly OcrLine[] | null;
+  sawBusy: boolean;
+  attempt: number;
+}): "done" | "busy" | "wait" {
+  if (input.panelLines && surfeBatchBusy(input.panelLines)) {
+    return "busy";
+  }
+  if (input.exportLines && exportPageSettled(input.exportLines)) {
+    return "done";
+  }
+  return "wait";
+}
+
+export function enrichmentDoneAnswer(answer: string): boolean {
+  return /"done"\s*:\s*true/.test(answer);
+}
+
 export function surfeBatchBusy(lines: readonly OcrLine[]): boolean {
   const text = lines.map((line) => fold(line.text)).join("\n");
   return /searching contacts|finding their contact details|export is already running|wait for the current export|not every exported profile is confirmed|not confirmed in your crm yet|(?:^|\n)loading(?:…|\.\.\.)?(?:\n|$)/.test(text);
@@ -75,22 +103,24 @@ export function exportedProfilesPoint(lines: readonly OcrLine[]): Point | null {
   return line ? center(line) : null;
 }
 
-export function exportPageSettled(lines: readonly OcrLine[]): boolean {
+function counterStillOpen(text: string, label: string): boolean {
+  const match = new RegExp(`${label}\\s*\\(?\\s*(\\d+)\\s*/\\s*(\\d+)\\s*\\)?`).exec(text);
+  return match !== null && Number(match[1]) < Number(match[2]);
+}
+
+export function exportLoadState(lines: readonly OcrLine[]): "done" | "loading" | "unknown" {
   const text = lines.map((line) => fold(line.text)).join("\n");
-  const progress = /(\d+)\s*(?:\/|of|de)\s*(\d+)/.exec(text);
-  if (progress && Number(progress[1]) < Number(progress[2])) {
-    return false;
+  if (/enrichment is in progress|enriching contacts|\benriching\b/.test(text) || counterStillOpen(text, "running") || counterStillOpen(text, "syncing to hubspot")) {
+    return "loading";
   }
-  const finished = progress !== null && Number(progress[2]) > 0 && Number(progress[1]) >= Number(progress[2]);
-  const handedOff = /reach your crm|profiles successfully|export complete|successfully exported|exportacion completa|contactos exportados|added to hubspot|no email|sin correo|@/.test(text);
-  if (/searching contacts|finding email|enriching|export is already running/.test(text)) {
-    return false;
+  if (/enrichment is done/.test(text) && /sync all to hubspot/.test(text)) {
+    return "done";
   }
-  if (finished || handedOff) {
-    return true;
-  }
-  return !/finding their contact|loading|pending|in progress|buscando|cargando|encontrando|wait for the current export/.test(text)
-    && /@|no email|sin correo|profiles successfully/.test(text);
+  return "unknown";
+}
+
+export function exportPageSettled(lines: readonly OcrLine[]): boolean {
+  return exportLoadState(lines) === "done";
 }
 
 export async function closeSurfeExport(): Promise<void> {
@@ -99,7 +129,7 @@ export async function closeSurfeExport(): Promise<void> {
       set n to count of tabs of w
       repeat with i from n to 1 by -1
         set t to tab i of w
-        if URL of t contains "app.surfe.com" or URL of t contains "app-v4.surfe.com" then
+        if URL of t contains "surfe.com" then
           close t
         end if
       end repeat
@@ -113,6 +143,29 @@ export async function readSurfeLines(): Promise<OcrLine[] | null> {
 
 export async function readExportLines(): Promise<OcrLine[] | null> {
   return capture("surfe");
+}
+
+/** The list page is a screenshot, same as the Add button. "Enrichment is done" is the finished state. */
+export async function exportListFinished(): Promise<boolean | null> {
+  const read = await readScreen("surfe");
+  if (!read.ok) {
+    return null;
+  }
+  try {
+    if (exportPageSettled(read.lines)) {
+      return true;
+    }
+    const answer = await askScreen(read.png, read.lines, [
+      "Mirá la captura de la lista de Surfe.",
+      "Respondé solo JSON: {\"done\": true} solo si se ve Enrichment is done y el botón dice Sync all to HubSpot.",
+      "Syncing to HubSpot (0/25), Syncing to HubSpot (22/25) o Enrichment is in progress es {\"done\": false}.",
+      "Si el botón todavía dice Syncing, respondé {\"done\": false}.",
+      "La fecha del título no importa. Que ya haya mails no alcanza.",
+    ].join(" "));
+    return answer ? enrichmentDoneAnswer(answer) : false;
+  } finally {
+    await rm(dirname(read.png), { recursive: true, force: true });
+  }
 }
 
 export async function clickExportedProfiles(): Promise<boolean> {
@@ -237,39 +290,51 @@ async function understandScreen(png: string, lines: readonly OcrLine[]): Promise
   const jpeg = png.replace(/\.png$/, ".jpg");
   try {
     await exec("sips", ["-Z", "1400", png, "--out", jpeg, "-s", "format", "jpeg", "-s", "formatOptions", "60"]);
-    const image = await readFile(jpeg, "base64");
-    const response = await fetch("https://api.openai.com/v1/responses", {
-      method: "POST",
-      headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
-      body: JSON.stringify({
-        model: "gpt-4.1-mini",
-        instructions: [
-          "Mirá la captura y la lista de textos leídos en pantalla.",
-          "Elegí el próximo control del flujo de Surfe en LinkedIn Sales Navigator.",
-          "Si aparece el aviso Not enough exports left, elegí el botón Export the first seguido de un número. No elijas Got it.",
-          "Si hay un botón cuyo texto es Add seguido de un número, elegí ese. Nunca elijas Add N to a List.",
-          "Si el texto dice 0 selected, el próximo control es el cuadrado vacío a la izquierda de esa línea.",
-          "No elijas filtros de Sales Navigator. La búsqueda ya está abierta.",
-          "Respondé solo JSON: {\"click\": indice} o {\"checkbox\": indice}. El indice sale de la lista.",
-        ].join(" "),
-        input: [{
-          role: "user",
-          content: [
-            { type: "input_text", text: lines.map((line, index) => `${index}: ${line.text}`).join("\n") },
-            { type: "input_image", image_url: `data:image/jpeg;base64,${image}` },
-          ],
-        }],
-      }),
-    });
-    if (!response.ok) {
-      return null;
-    }
-    const data = await response.json() as { output_text?: string; output?: { content?: { text?: string }[] }[] };
-    const answer = data.output_text || (data.output ?? []).flatMap((item) => item.content ?? []).map((part) => part.text ?? "").join("\n");
-    return actionFromModel(lines, answer);
+    const answer = await askScreen(png, lines, [
+      "Mirá la captura y la lista de textos leídos en pantalla.",
+      "Elegí el próximo control del flujo de Surfe en LinkedIn Sales Navigator.",
+      "Si aparece el aviso Not enough exports left, elegí el botón Export the first seguido de un número. No elijas Got it.",
+      "Si hay un botón cuyo texto es Add seguido de un número, elegí ese. Nunca elijas Add N to a List.",
+      "Si el texto dice 0 selected, el próximo control es el cuadrado vacío a la izquierda de esa línea.",
+      "No elijas filtros de Sales Navigator. La búsqueda ya está abierta.",
+      "Respondé solo JSON: {\"click\": indice} o {\"checkbox\": indice}. El indice sale de la lista.",
+    ].join(" "));
+    return answer ? actionFromModel(lines, answer) : null;
   } catch {
     return null;
   }
+}
+
+async function askScreen(png: string, lines: readonly OcrLine[], instructions: string): Promise<string | null> {
+  const key = process.env.OPENAI_API_KEY?.trim();
+  if (!key || lines.length === 0) {
+    return null;
+  }
+  const jpeg = png.replace(/\.png$/, ".jpg");
+  const image = await readFile(jpeg, "base64").catch(async () => {
+    await exec("sips", ["-Z", "1400", png, "--out", jpeg, "-s", "format", "jpeg", "-s", "formatOptions", "60"]);
+    return readFile(jpeg, "base64");
+  });
+  const response = await fetch("https://api.openai.com/v1/responses", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      model: "gpt-4.1-mini",
+      instructions,
+      input: [{
+        role: "user",
+        content: [
+          { type: "input_text", text: lines.map((line, index) => `${index}: ${line.text}`).join("\n") },
+          { type: "input_image", image_url: `data:image/jpeg;base64,${image}` },
+        ],
+      }],
+    }),
+  });
+  if (!response.ok) {
+    return null;
+  }
+  const data = await response.json() as { output_text?: string; output?: { content?: { text?: string }[] }[] };
+  return data.output_text || (data.output ?? []).flatMap((item) => item.content ?? []).map((part) => part.text ?? "").join("\n");
 }
 
 async function focusSurfeExport(): Promise<boolean> {
@@ -279,7 +344,7 @@ async function focusSurfeExport(): Promise<boolean> {
       set tabIndex to 0
       repeat with t in tabs of w
         set tabIndex to tabIndex + 1
-        if URL of t contains "app.surfe.com" or URL of t contains "app-v4.surfe.com" then
+        if URL of t contains "surfe.com" then
           set active tab index of w to tabIndex
           set index of w to 1
           set chosen to "ok"

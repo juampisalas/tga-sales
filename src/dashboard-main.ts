@@ -1,16 +1,17 @@
-import { loadEnvFile, projectEnvPath } from "./config/load-env.ts";
+import { dropPlaywrightToken, loadEnvFile, projectEnvPath } from "./config/load-env.ts";
 import { salesSearchLink } from "./interpreter/search-link.ts";
 import { playwrightExtensionReady, findPlaywrightExtensionProfile, chromeUserDataDir } from "./navigator/extension-gate.ts";
 import { ExtensionSearchReader } from "./navigator/extension-session.ts";
 import { openChromeSalesUrl } from "./navigator/open-sales-url.ts";
-import { describePageAction, nextPageSource, nextPageSpot, pageActionRecord, pageActionSource, surfeFollowUpSource, surfeNotchSource, surfeNotchSpot } from "./navigator/page-actions.ts";
-import { clickExportedProfiles, clickScreenPoint, clickSurfeAdd, closeSurfeExport, exportPageSettled, exportedProfilesPoint, readExportLines, readSurfeLines, surfeStillSelected } from "./navigator/surfe-screen.ts";
+import { describePageAction, nextPageSource, nextPageTurned, pageActionRecord, pageActionSource, surfeFollowUpSource, surfeNotchSource, surfeNotchSpot } from "./navigator/page-actions.ts";
+import { clickExportedProfiles, clickScreenPoint, clickSurfeAdd, closeSurfeExport, exportListFinished, exportLoadState, exportPageSettled, exportWatchDecision, exportedProfilesPoint, readExportLines, readSurfeLines, surfeBatchBusy, surfeStillSelected } from "./navigator/surfe-screen.ts";
 import { parseSalesSearch } from "./navigator/search-snapshot.ts";
 import { placeholderDatabasePath } from "./persistence/sqlite.ts";
 import { createDashboard } from "./server/dashboard.ts";
 import { CampaignStore } from "./campaign/store.ts";
 
 loadEnvFile(projectEnvPath);
+dropPlaywrightToken(projectEnvPath);
 
 const store = CampaignStore.open(placeholderDatabasePath());
 const reader = new ExtensionSearchReader();
@@ -95,6 +96,9 @@ const dashboard = createDashboard(store, {
         record = { ...record, note: [record.note, screen.reason].filter(Boolean).join(" ") };
       }
     }
+    if (record.surfe) {
+      exportPending = true;
+    }
     if (exportPending) {
       const settled = await waitForExportedProfiles(profile);
       if (settled === "stopped") {
@@ -110,9 +114,12 @@ const dashboard = createDashboard(store, {
     return { ok: true, detail: describePageAction(JSON.stringify(record)), added: record.surfe === true };
   },
   nextPage: async () => {
-    for (let attempt = 0; attempt < 8; attempt += 1) {
+    for (;;) {
+      if (!store.listCampaigns().some((campaign) => campaign.status === "running")) {
+        return { ok: true, turned: false };
+      }
       const pending = await surfeStillSelected();
-      if (pending === false) {
+      if (pending !== true) {
         break;
       }
       await new Promise((resolve) => setTimeout(resolve, 1500));
@@ -125,24 +132,37 @@ const dashboard = createDashboard(store, {
     if (!looked.ok) {
       return looked;
     }
-    const spot = nextPageSpot(looked.text);
-    if (!spot) {
+    if (!nextPageTurned(looked.text)) {
       return { ok: true, turned: false };
     }
-    await clickScreenPoint(spot);
     await new Promise((resolve) => setTimeout(resolve, 1500));
     return { ok: true, turned: true };
   },
+}, undefined, {
+  path: projectEnvPath,
+  env: process.env,
+  onChange: () => reader.stop(),
 });
 async function waitForExportedProfiles(profile: string): Promise<"done" | "stopped" | "loading"> {
   let steady = 0;
+  let sawBusy = false;
   let opened = await openExportedProfiles(profile);
-  for (let attempt = 0; attempt < 150; attempt += 1) {
+  for (let attempt = 0; ; attempt += 1) {
     if (!store.listCampaigns().some((campaign) => campaign.status === "running")) {
       return "stopped";
     }
     const lines = opened ? await readExportLines() : null;
-    if (lines && exportPageSettled(lines)) {
+    const panel = await readSurfeLines();
+    const state = lines ? exportLoadState(lines) : "unknown";
+    const seen = state === "done" ? true : state === "loading" ? false : opened ? await exportListFinished() : false;
+    let decision = exportWatchDecision({ exportLines: lines, panelLines: panel, sawBusy, attempt });
+    if (panel && surfeBatchBusy(panel)) {
+      sawBusy = true;
+    }
+    if (seen) {
+      decision = "done";
+    }
+    if (decision === "done") {
       steady += 1;
       if (steady >= 2) {
         await closeSurfeExport();
@@ -157,7 +177,6 @@ async function waitForExportedProfiles(profile: string): Promise<"done" | "stopp
     }
     await new Promise((resolve) => setTimeout(resolve, 2000));
   }
-  return "loading";
 }
 
 async function openExportedProfiles(profile: string): Promise<boolean> {

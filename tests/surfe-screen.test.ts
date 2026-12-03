@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { actionFromModel, chooseScreenAction, exportPageSettled, exportedProfilesPoint, surfeBatchBusy, surfePanelVisible, type OcrLine } from "../src/navigator/surfe-screen.ts";
+import { actionFromModel, chooseScreenAction, enrichmentDoneAnswer, exportPageSettled, exportWatchDecision, exportedProfilesPoint, surfeBatchBusy, surfePanelVisible, type OcrLine } from "../src/navigator/surfe-screen.ts";
 
 const add = (text: string, x: number, y: number): OcrLine => ({ text, x, y, w: 80, h: 20 });
 
@@ -87,26 +87,58 @@ test("Exported profiles es el link que hay que abrir después de Add", () => {
   assert.equal(exportPageSettled(lines), false);
 });
 
-test("la lista exportada sigue cargando hasta que aparecen los mails", () => {
+test("la lista termina cuando Enrichment is done y Syncing to HubSpot llegó al total", () => {
   const loading = [
-    add("Exported profiles", 700, 80),
-    add("Finding emails", 700, 240),
-    add("3 of 24", 700, 280),
+    add("List Export", 80, 40),
+    add("Enrichment is done", 220, 80),
+    add("Syncing to HubSpot (22/25)", 1100, 160),
+    add("karina@alchetron.com", 700, 280),
+    add("Email not found", 700, 320),
   ];
   assert.equal(exportPageSettled(loading), false);
-  const done = [
-    add("Exported profiles", 700, 80),
+  assert.equal(exportPageSettled([
+    add("Enrichment is done", 220, 40),
+    add("Syncing to HubSpot (0/25)", 1100, 160),
+  ]), false);
+  assert.equal(exportPageSettled([
+    add("Enrichment is done", 220, 40),
+    add("Running (24/25)", 1400, 160),
+  ]), false);
+  assert.equal(exportPageSettled([
+    add("List Export", 80, 40),
+    add("Enrichment is done", 220, 40),
+    add("Sync all to HubSpot", 1100, 160),
+    add("25 Profiles", 80, 200),
+    add("Email not found", 700, 280),
+  ]), true);
+  assert.equal(exportPageSettled([
+    add("Enrichment is done", 220, 40),
+    add("25 Profiles", 80, 200),
+  ]), false);
+  assert.equal(exportPageSettled([
     add("ana@empresa.com", 700, 240),
     add("No email found", 700, 280),
+  ]), false);
+  assert.equal(exportPageSettled([
+    add("Enriching contacts", 220, 40),
+  ]), false);
+});
+
+test("Add 25 en LinkedIn no es la lista terminada", () => {
+  const searching = [
+    add("Searching contacts...", 1450, 300),
+    add("We're finding their contact details.", 1450, 340),
   ];
-  assert.equal(exportPageSettled(done), true);
-  assert.equal(exportPageSettled([
-    add("Exported profiles", 700, 80),
-    add("25 of 25", 700, 240),
-  ]), true);
-  assert.equal(exportPageSettled([
-    add("They'll reach your CRM in a few minutes.", 700, 240),
-  ]), true);
+  const ready = [
+    add("Add 25", 1450, 220),
+    add("25 selected • 950 exports left", 1450, 300),
+  ];
+  const list = [add("Enrichment is done", 220, 40), add("Sync all to HubSpot", 1100, 160), add("25 Profiles", 80, 200)];
+  assert.equal(exportWatchDecision({ exportLines: null, panelLines: searching, sawBusy: false, attempt: 2 }), "busy");
+  assert.equal(exportWatchDecision({ exportLines: null, panelLines: ready, sawBusy: true, attempt: 4 }), "wait");
+  assert.equal(exportWatchDecision({ exportLines: list, panelLines: ready, sawBusy: false, attempt: 0 }), "done");
+  assert.equal(enrichmentDoneAnswer('{"done": true}'), true);
+  assert.equal(enrichmentDoneAnswer('{"done": false}'), false);
 });
 
 test("mientras Surfe busca contactos no vuelve a pulsar Add", () => {

@@ -217,13 +217,13 @@
     .error { color: var(--alert); }
     #error-log { margin: 0.3rem 0 0; padding-left: 1.1rem; }
     .stack { margin-top: 1rem; }
-    .entry, .template {
+    .template {
       display: grid;
       gap: 0.15rem;
       padding: 0.85rem 0;
       border-bottom: 1px solid var(--line);
     }
-    .entry p, .template p { margin: 0; }
+    .template p { margin: 0; }
     table { width: 100%; border-collapse: collapse; }
     td { padding: 0.45rem 0.35rem 0.45rem 0; vertical-align: middle; border-bottom: 1px solid var(--line); }
     td:first-child { width: 34%; color: var(--quiet); }
@@ -333,11 +333,6 @@
         </div>
       </section>
     </div>
-
-    <section class="panel stack">
-      <h2>Campañas</h2>
-      <div id="history"></div>
-    </section>
 
     <section class="panel stack">
       <h2>Plantillas</h2>
@@ -748,11 +743,6 @@
       document.querySelector("#d-roles").value = defaults.roles.join(", ");
       document.querySelector("#d-target").value = defaults.targetContacts;
       document.querySelector("#d-batch").value = defaults.maxBatch;
-      document.querySelector("#history").innerHTML = state.campaigns.slice().reverse().map((campaign) =>
-        "<article class='entry'><p>" + escapeHtml(campaign.instruction) + "</p><p class='quiet'>" +
-        escapeHtml(statusName[campaign.status] || campaign.status) + ". Importados " + campaign.imported + ". Omitidos " + campaign.skipped + ".</p><p>" +
-        escapeHtml(campaign.report || "Sin reporte.") + "</p></article>"
-      ).join("") || "<p class='quiet'>Todavía no hay campañas. Escribí un pedido para preparar la primera.</p>";
       document.querySelector("#templates").innerHTML = state.templates.map((template) =>
         "<article class='template'><p>" + escapeHtml(template.instruction) + "</p><p class='quiet'>" +
         (template.approved ? "Aprobada. Una instrucción igual puede iniciar sola." : "Sin aprobar. La primera ejecución pide confirmación.") +

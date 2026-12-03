@@ -245,7 +245,7 @@ export class Orchestrator {
   private async recordOpenSearch(id: string): Promise<Campaign> {
     let seenPage: number | null = null;
     let pendingTurn = this.require(id).step === "select";
-    for (let guard = 0; guard < 250; guard += 1) {
+    for (;;) {
       if (this.halted(id)) {
         return this.require(id);
       }
@@ -274,8 +274,7 @@ export class Orchestrator {
           this.store.addEvent(id, acted.detail, current.updatedAt);
           pendingTurn = true;
         }
-        const reached = !addOnly(campaign.instruction) && campaign.found >= campaign.config.targetContacts;
-        if (!pendingTurn || !this.gate.nextPage || reached) {
+        if (!pendingTurn || !this.gate.nextPage) {
           return campaign;
         }
         const turned = await this.turnPage(id);
@@ -293,6 +292,11 @@ export class Orchestrator {
         return this.require(id);
       }
       if (outcome === "retry") {
+        continue;
+      }
+      if (outcome === "again") {
+        await this.transition(id, { type: "page_unchanged" });
+        pendingTurn = true;
         continue;
       }
       seenPage = outcome.page;
@@ -322,7 +326,7 @@ export class Orchestrator {
     return this.require(id).step === "search";
   }
 
-  private async readOnePage(id: string, seenPage: number | null): Promise<"stop" | "retry" | { page: number | null; added: boolean }> {
+  private async readOnePage(id: string, seenPage: number | null): Promise<"stop" | "retry" | "again" | { page: number | null; added: boolean }> {
     const campaign = this.require(id);
     let read = await this.loadPage(campaign.config.salesNavigator.url);
     for (let attempt = 0; attempt < 10 && read?.ok && pageIsLoading(read.observation); attempt += 1) {
@@ -348,7 +352,7 @@ export class Orchestrator {
       return "stop";
     }
     if (seenPage !== null && read.observation.page !== null && read.observation.page === seenPage) {
-      return "stop";
+      return "again";
     }
     const decision = searchFitsCampaign(
       read.observation,
@@ -638,6 +642,8 @@ function eventMessage(event: CampaignEvent, campaign: Campaign): string {
       return event.exhausted ? "No hay más páginas." : "Siguiente página.";
     case "page_turned":
       return event.exhausted ? "No hay más páginas." : "Siguiente página.";
+    case "page_unchanged":
+      return "La página no cambió. Vuelvo a pasar.";
     default:
       return "Evento registrado.";
   }

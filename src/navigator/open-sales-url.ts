@@ -15,6 +15,16 @@ const script = `on run argv
           set active tab index of w to tabIndex
           set index of w to 1
           activate
+          set kept to t
+          repeat with extraWindow in windows
+            set extras to {}
+            repeat with extraTab in tabs of extraWindow
+              if URL of extraTab contains "linkedin.com/sales" and extraTab is not kept then set end of extras to extraTab
+            end repeat
+            repeat with extraTab in extras
+              close extraTab
+            end repeat
+          end repeat
           return "ok"
         end if
       end repeat

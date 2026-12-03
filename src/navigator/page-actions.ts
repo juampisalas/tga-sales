@@ -146,16 +146,8 @@ export function nextPageSource(): string {
     if (!next) return { turned: false };
     const disabled = Boolean(next.disabled) || next.getAttribute("aria-disabled") === "true";
     if (disabled) return { turned: false };
-    next.scrollIntoView({ block: "center", inline: "center" });
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    const rect = next.getBoundingClientRect();
-    if (rect.width < 2 || rect.height < 2) return { turned: false };
-    const chromeTop = window.outerHeight - window.innerHeight;
-    return {
-      turned: true,
-      x: Math.round(window.screenX + rect.x + rect.width / 2),
-      y: Math.round(window.screenY + chromeTop + rect.y + rect.height / 2),
-    };
+    next.click();
+    return { turned: true };
   }`;
 }
 

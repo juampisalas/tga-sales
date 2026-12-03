@@ -53,7 +53,8 @@ export type CampaignEvent =
   | { type: "hubspot_check"; created: number; duplicates: number; evidence: string | null }
   | { type: "duplicate_seen"; count: number }
   | { type: "next_page"; exhausted: boolean }
-  | { type: "page_turned"; exhausted: boolean };
+  | { type: "page_turned"; exhausted: boolean }
+  | { type: "page_unchanged" };
 
 export function isTerminal(status: CampaignStatus): boolean {
   return status === "stopped" || status === "blocked" || status === "completed" || status === "partial";

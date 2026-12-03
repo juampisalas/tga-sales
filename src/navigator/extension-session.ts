@@ -10,6 +10,50 @@ type ToolCaller = (name: string, args: Record<string, unknown>) => Promise<RpcMe
 
 const regionPillSource = `() => [...document.querySelectorAll('.artdeco-pill[title], [aria-label*="filtro Región"]')].map((node) => node.outerHTML).join("\\n")`;
 
+export function blankTabIndexes(list: string): number[] {
+  const indexes: number[] = [];
+  for (const line of list.split("\n")) {
+    const match = line.match(/^- (\d+):.*\]\(about:blank\)/);
+    if (match?.[1]) {
+      indexes.push(Number(match[1]));
+    }
+  }
+  return indexes;
+}
+
+/** Listing tabs makes Playwright open about:blank when it has no current page. Close it once Sales Navigator is there. */
+export async function dismissBlankTabs(call: ToolCaller, list: string): Promise<void> {
+  if (salesTabIndex(list) === null) {
+    return;
+  }
+  for (const index of blankTabIndexes(list).sort((left, right) => right - left)) {
+    await call("browser_tabs", { action: "close", index });
+  }
+}
+
+/** Playwright only owns the tabs chosen at Allow. A blank tab is not a second Sales Navigator. */
+export async function attachSalesTab(
+  call: ToolCaller,
+): Promise<{ ok: true } | { ok: false; reason: string }> {
+  const listed = await call("browser_tabs", { action: "list" });
+  const listError = toolFailure(listed, "Playwright no pudo ver las pestañas.");
+  if (listError) {
+    return { ok: false, reason: listError };
+  }
+  const list = messageText(listed);
+  const index = salesTabIndex(list);
+  if (index === null) {
+    return { ok: false, reason: "Playwright no está en la pestaña de Sales Navigator." };
+  }
+  const selected = await call("browser_tabs", { action: "select", index });
+  const selectError = toolFailure(selected, "Playwright no pudo usar la pestaña abierta.");
+  if (selectError) {
+    return { ok: false, reason: selectError };
+  }
+  await dismissBlankTabs(call, list);
+  return { ok: true };
+}
+
 export function salesTabIndex(list: string): number | null {
   let found: number | null = null;
   for (const line of list.split("\n")) {
@@ -29,18 +73,9 @@ export function salesTabIndex(list: string): number | null {
 export async function readOpenTab(
   call: ToolCaller,
 ): Promise<{ ok: true; snapshot: string } | { ok: false; reason: string }> {
-  const listed = await call("browser_tabs", { action: "list" });
-  const listError = toolFailure(listed, "Playwright no pudo ver las pestañas.");
-  if (listError) {
-    return { ok: false, reason: listError };
-  }
-  const index = salesTabIndex(messageText(listed));
-  if (index !== null) {
-    const selected = await call("browser_tabs", { action: "select", index });
-    const selectError = toolFailure(selected, "Playwright no pudo usar la pestaña abierta.");
-    if (selectError) {
-      return { ok: false, reason: selectError };
-    }
+  const attached = await attachSalesTab(call);
+  if (!attached.ok) {
+    return attached;
   }
   const shot = snapshotOf(await call("browser_snapshot", {}));
   if (!shot.ok) {
@@ -50,6 +85,13 @@ export async function readOpenTab(
   const pillText = toolFailure(pills, "") ? "" : messageText(pills);
   const snapshot = pillText.trim() ? `${shot.snapshot}\n${pillText}` : shot.snapshot;
   return { ok: true, snapshot };
+}
+
+/** A matching token makes the extension call connect with no tab, which turns the connect page into about:blank. */
+export function playwrightCommandEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const childEnv = { ...env };
+  delete childEnv.PLAYWRIGHT_MCP_EXTENSION_TOKEN;
+  return childEnv;
 }
 
 const connectPicker = `on run argv
@@ -66,63 +108,142 @@ const connectPicker = `on run argv
   return "no-tab"
 end run`;
 
-// The Allow button sends whatever React has selected. Clicking the checkbox
-// only flips the DOM, so Allow runs with an empty selection and the extension
-// turns that tab into about:blank. Ask the extension for the Sales tab by id.
+// Chrome ignores "execute javascript" until View > Developer > Allow JavaScript
+// from Apple Events is on. The menu title follows the system language.
+const enableAppleEvents = `tell application "System Events"
+  if not (exists process "Google Chrome") then return "no-chrome"
+  tell process "Google Chrome"
+    set frontmost to true
+    repeat with barItem in menu bar items of menu bar 1
+      try
+        repeat with itemRef in menu items of menu 1 of barItem
+          try
+            repeat with subRef in menu items of menu 1 of itemRef
+              set itemName to name of subRef as text
+              if itemName contains "Apple Events" or itemName contains "Eventos de Apple" then
+                set marked to false
+                try
+                  set mark to value of attribute "AXMenuItemMarkChar" of subRef
+                  if mark is not missing value then set marked to true
+                end try
+                if not marked then
+                  click subRef
+                  return "enabled"
+                end if
+                return "already"
+              end if
+            end repeat
+          end try
+        end repeat
+      end try
+    end repeat
+  end tell
+end tell
+return "missing"`;
+
+export function classifyOsascript(stdout: string, stderr: string): string {
+  const text = stdout.trim();
+  if (text) {
+    return text;
+  }
+  if (/JavaScript|Apple Events|Eventos de Apple|AppleScript/i.test(stderr)) {
+    return "apple-events-off";
+  }
+  return stderr.trim();
+}
+
+// AppleScript can run in this page, but chrome.runtime is not there, so a
+// message with the tab id never leaves. An empty Allow rewrites this tab to
+// about:blank. Click the Sales Navigator row once and wait until it stays
+// checked. A second click toggles it off, and Allow then opens about:blank.
 export const connectSalesTab = `(() => {
   if (window.__tgaConnect === "ok" || window.__tgaConnect === "working") return window.__tgaConnect;
+  const rows = [...document.querySelectorAll(".tab-item")];
+  const row = rows.find((item) => /linkedin\\.com\\/sales\\/search\\/people/i.test(item.textContent || ""))
+    || rows.find((item) => /linkedin\\.com\\/sales\\//i.test(item.textContent || ""))
+    || rows.find((item) => /Sales Navigator/i.test(item.textContent || ""));
+  if (!row) return "no-row";
+  const box = row.querySelector("input");
+  if (!box || !box.checked) {
+    if (window.__tgaConnect === "clicked") return "retry";
+    window.__tgaConnect = "clicked";
+    row.click();
+    return "retry";
+  }
+  const selected = [...document.querySelectorAll(".card-footer .muted")].some((node) => /tab selected/i.test(node.textContent || ""));
+  if (!selected) return "retry";
+  const button = [...document.querySelectorAll("button")].find((item) => (item.textContent || "").trim() === "Allow");
+  if (!button) return "retry";
   window.__tgaConnect = "working";
-  const params = new URLSearchParams(location.search);
-  let clientName = "unknown";
-  try {
-    clientName = JSON.parse(params.get("client") || "{}").name || clientName;
-  } catch (error) {}
-  const options = {
-    clientName,
-    tabGroup: params.get("tabGroup") === "false" ? undefined : {
-      title: params.get("tabGroupTitle") || undefined,
-      color: params.get("tabGroupColor") || undefined
-    },
-    background: params.get("background") === "true"
-  };
-  chrome.tabs.query({}).then((tabs) => {
-    const sales = tabs.find((tab) => /linkedin\\.com\\/sales\\/search\\/people/i.test(tab.url || ""));
-    if (!sales || sales.id == null) {
-      window.__tgaConnect = "no-row";
-      return;
-    }
-    const blanks = tabs.filter((tab) => tab.url === "about:blank");
-    return Promise.all(blanks.map((tab) => chrome.tabs.remove(tab.id).catch(() => undefined))).then(() => chrome.runtime.sendMessage({
-      type: "connect",
-      options,
-      selection: { tabIds: [sales.id] }
-    }));
-  }).then((response) => {
-    if (!response) return;
-    window.__tgaConnect = response.success ? "ok" : "retry";
-  }).catch(() => {
-    window.__tgaConnect = "retry";
-  });
+  button.click();
   return "working";
 })()`;
 
 const resetConnectAttempt = `(() => { window.__tgaConnect = ""; return "cleared"; })()`;
 
+const closeLeftoverBlank = `tell application "Google Chrome"
+  set keptWindow to 0
+  set keptIndex to 0
+  try
+    if URL of active tab of front window contains "linkedin.com/sales/search/people" then
+      set keptWindow to id of front window
+      set keptIndex to active tab index of front window
+    end if
+  end try
+  if keptWindow is 0 then
+    repeat with w in windows
+      set i to 0
+      repeat with t in tabs of w
+        set i to i + 1
+        if URL of t contains "linkedin.com/sales/search/people" then
+          set keptWindow to id of w
+          set keptIndex to i
+          exit repeat
+        end if
+      end repeat
+      if keptWindow is not 0 then exit repeat
+    end repeat
+  end if
+  if keptWindow is 0 then return "kept"
+  repeat with w in windows
+    set doomed to {}
+    set i to 0
+    repeat with t in tabs of w
+      set i to i + 1
+      set tabUrl to URL of t
+      if tabUrl is "about:blank" then set end of doomed to t
+      if tabUrl contains "linkedin.com/sales/search/people" and (id of w is not keptWindow or i is not keptIndex) then set end of doomed to t
+    end repeat
+    repeat with t in doomed
+      close t
+    end repeat
+  end repeat
+  return "closed"
+end tell`;
+
 function chooseOpenSalesTab(): Promise<void> {
   return (async () => {
     let started = false;
-    for (let attempt = 0; attempt < 30; attempt += 1) {
+    let enables = 0;
+    for (let attempt = 0; attempt < 40; attempt += 1) {
       const status = await runConnectScript(connectSalesTab);
       if (status === "ok") {
+        await runOsascript(closeLeftoverBlank);
         return;
+      }
+      if (status === "apple-events-off" && enables < 2) {
+        enables += 1;
+        await runOsascript(enableAppleEvents);
+        continue;
       }
       if (status === "no-tab") {
         if (started) {
+          await runOsascript(closeLeftoverBlank);
           return;
         }
       } else if (status === "working") {
         started = true;
-      } else if (status === "no-row" || status === "retry") {
+      } else if (status === "no-row") {
         await runConnectScript(resetConnectAttempt);
       }
       await new Promise((resolve) => setTimeout(resolve, 400));
@@ -130,14 +251,35 @@ function chooseOpenSalesTab(): Promise<void> {
   })().catch(() => undefined);
 }
 
+function runOsascript(source: string): Promise<string> {
+  return new Promise((resolve) => {
+    const child = spawn("osascript", ["-e", source], { stdio: ["ignore", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk: Buffer) => {
+      stdout += chunk.toString();
+    });
+    child.stderr.on("data", (chunk: Buffer) => {
+      stderr += chunk.toString();
+    });
+    const finish = () => resolve(classifyOsascript(stdout, stderr));
+    child.on("error", finish);
+    child.on("close", finish);
+  });
+}
+
 function runConnectScript(js: string): Promise<string> {
   return new Promise((resolve) => {
     const child = spawn("osascript", ["-", js], { stdio: ["pipe", "pipe", "pipe"] });
-    let output = "";
-    const finish = () => resolve(output.trim());
+    let stdout = "";
+    let stderr = "";
     child.stdout.on("data", (chunk: Buffer) => {
-      output += chunk.toString();
+      stdout += chunk.toString();
     });
+    child.stderr.on("data", (chunk: Buffer) => {
+      stderr += chunk.toString();
+    });
+    const finish = () => resolve(classifyOsascript(stdout, stderr));
     child.on("error", finish);
     child.on("close", finish);
     child.stdin.write(connectPicker);
@@ -234,21 +376,7 @@ export class ExtensionSearchReader {
   }
 
   private async useSalesTab(): Promise<{ ok: true } | { ok: false; reason: string }> {
-    const listed = await this.tool("browser_tabs", { action: "list" });
-    const listError = toolFailure(listed, "Playwright no pudo ver las pestañas.");
-    if (listError) {
-      return { ok: false, reason: listError };
-    }
-    const index = salesTabIndex(messageText(listed));
-    if (index === null) {
-      return { ok: true };
-    }
-    const selected = await this.tool("browser_tabs", { action: "select", index });
-    const selectError = toolFailure(selected, "Playwright no pudo usar la pestaña abierta.");
-    if (selectError) {
-      return { ok: false, reason: selectError };
-    }
-    return { ok: true };
+    return attachSalesTab((name, args) => this.tool(name, args));
   }
 
   private async withSession<T extends { ok: true } | { ok: false; reason: string }>(
@@ -292,6 +420,7 @@ export class ExtensionSearchReader {
 
   private start(profileDirName: string): Promise<void> {
     const child = spawn("npx", ["--yes", "@playwright/mcp@latest", "--extension", "--profile-dir-name", profileDirName], {
+      env: playwrightCommandEnv(),
       stdio: ["pipe", "pipe", "pipe"],
     });
     this.child = child;

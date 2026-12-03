@@ -251,6 +251,8 @@ test("la configuración de la página guarda la clave y no la muestra", async ()
     const html = await page.text();
     assert.match(html, /id="openai-key"/);
     assert.match(html, /id="hubspot-key"/);
+    assert.equal(html.includes("playwright-token"), false);
+    assert.equal(html.includes("Guardar token"), false);
     const saved = await fetch(`${server.base}/api/credentials`, {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -272,6 +274,7 @@ test("la configuración de la página guarda la clave y no la muestra", async ()
       hubspot: { saved: true, connected: true },
     });
     assert.equal(JSON.stringify(againBody).includes("sk-pagina-openai"), false);
+    assert.equal(readFileSync(server.envPath, "utf8").includes("PLAYWRIGHT_MCP_EXTENSION_TOKEN"), false);
   } finally {
     await server.close();
   }

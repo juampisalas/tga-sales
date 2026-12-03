@@ -36,6 +36,7 @@ export function createDashboard(
     path: string;
     env: NodeJS.ProcessEnv;
     probe?: (env: NodeJS.ProcessEnv) => Promise<CredentialLinks>;
+    onChange?: () => void;
   } = { path: projectEnvPath, env: process.env },
   prospectingRun: (hint?: string) => Promise<string> = runProspecting,
   prospectingSheet: ProspectingSheet = googleProspectingSheet(credentials.env),

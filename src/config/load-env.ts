@@ -25,7 +25,7 @@ export function loadEnvFile(path: string, env: NodeJS.ProcessEnv = process.env):
       continue;
     }
     const key = line.slice(0, separator).trim();
-    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) {
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key) || key === "PLAYWRIGHT_MCP_EXTENSION_TOKEN") {
       continue;
     }
     const current = env[key];
@@ -40,6 +40,26 @@ export function loadEnvFile(path: string, env: NodeJS.ProcessEnv = process.env):
       value = value.slice(1, -1);
     }
     env[key] = value;
+  }
+  delete env.PLAYWRIGHT_MCP_EXTENSION_TOKEN;
+}
+
+/** Playwright reads this variable and then the extension opens a blank page. It never stays in the env file. */
+export function dropPlaywrightToken(path: string, env: NodeJS.ProcessEnv = process.env): void {
+  delete env.PLAYWRIGHT_MCP_EXTENSION_TOKEN;
+  let text: string;
+  try {
+    text = readFileSync(path, "utf8");
+  } catch (error) {
+    if (error && typeof error === "object" && "code" in error && error.code === "ENOENT") {
+      return;
+    }
+    throw error;
+  }
+  const lines = text.split("\n").filter((line) => !line.trim().startsWith("PLAYWRIGHT_MCP_EXTENSION_TOKEN="));
+  const next = `${lines.join("\n").replace(/\n*$/, "")}\n`;
+  if (next !== text) {
+    writeFileSync(path, next, { mode: 0o600 });
   }
 }
 
